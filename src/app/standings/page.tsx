@@ -5,6 +5,7 @@
  * `?season=<id>`, defaulting to the most recent season that has data.
  */
 import type { Metadata } from "next";
+import Link from "next/link";
 import { ListOrdered } from "lucide-react";
 
 import { Container } from "@/components/container";
@@ -52,10 +53,12 @@ function DivisionTable({
   conference,
   division,
   rows,
+  seasonId,
 }: {
   conference: Conference;
   division: Division;
   rows: StandingsViewRow[];
+  seasonId: number;
 }) {
   const caption = `${conference} ${division}`;
   return (
@@ -95,13 +98,18 @@ function DivisionTable({
               </TD>
               <TD>
                 <div className="flex items-center gap-2">
-                  <TeamLogo src={r.logoEspn} alt={`${r.teamName} logo`} size={24} />
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-foreground">
-                      {r.teamKey} · {r.teamName}
-                    </span>
-                    <span className="text-xs text-muted">{r.ownerName}</span>
-                  </div>
+                  <Link
+                    href={`/my-team?season=${seasonId}&team=${r.ownerSeasonId}`}
+                    className="group flex items-center gap-2"
+                  >
+                    <TeamLogo src={r.logoEspn} alt={`${r.teamName} logo`} size={24} />
+                    <div className="flex flex-col">
+                      <span className="font-semibold text-foreground group-hover:text-accent group-hover:underline">
+                        {r.teamKey} · {r.teamName}
+                      </span>
+                      <span className="text-xs text-muted">{r.ownerName}</span>
+                    </div>
+                  </Link>
                   <PlayoffBadge tag={r.playoff} />
                 </div>
               </TD>
@@ -194,6 +202,7 @@ export default async function StandingsPage({
                     conference={conf}
                     division={div}
                     rows={view.byConference[conf][div]}
+                    seasonId={selectedId!}
                   />
                 ))}
               </div>

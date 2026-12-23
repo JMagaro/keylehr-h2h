@@ -13,6 +13,7 @@
  * has data.
  */
 import type { Metadata } from "next";
+import Link from "next/link";
 import { GitFork, LineChart, Trophy } from "lucide-react";
 
 import { Container } from "@/components/container";
@@ -115,9 +116,15 @@ function describeTie(
     return `${REASON_LABEL.pa}: ${teamLabel(winner)} ${formatPoints(winner.pointsAgainst)} vs ${teamLabel(other)} ${formatPoints(other.pointsAgainst)}`;
   }
 
+  // 3+ group (or a 2-group that fell through above, e.g. an unresolved tie): no single
+  // pairwise comparison states a multi-step resolution precisely, so name the rule(s)
+  // invoked anywhere in the chain AND spell out where each owner actually landed —
+  // the names alone, in the order already decided, are the one thing always true.
   const order: Exclude<TiebreakerReason, "none">[] = ["h2h", "pf", "pa"];
   const present = order.filter((r) => fallbackReasons.includes(r));
-  return present.length ? present.map((r) => REASON_LABEL[r]).join(", then ") : "Seeding tiebreaker";
+  const ruleText = present.length ? present.map((r) => REASON_LABEL[r]).join(", then ") : "Seeding tiebreaker";
+  const resolvedOrder = group.map((r) => teamLabel(r)).join(" over ");
+  return present.length ? `${ruleText}: ${resolvedOrder}` : `${ruleText} — ${resolvedOrder}`;
 }
 
 /**
@@ -220,10 +227,12 @@ function SeedRow({
   row,
   letters,
   variant,
+  seasonId,
 }: {
   row: PlayoffSeedRow;
   letters?: string[];
   variant: "field" | "bubble";
+  seasonId: number;
 }) {
   return (
     <TR className={row.isBye ? "bg-accent/5" : undefined}>
@@ -238,17 +247,20 @@ function SeedRow({
         {row.seed}
       </TD>
       <TD>
-        <div className="flex items-center gap-2">
+        <Link
+          href={`/my-team?season=${seasonId}&team=${row.ownerSeasonId}`}
+          className="group flex items-center gap-2"
+        >
           <TeamLogo src={row.logoEspn} alt={`${row.teamName} logo`} size={24} />
           <div className="flex flex-col">
-            <span className="font-semibold text-foreground">
+            <span className="font-semibold text-foreground group-hover:text-accent group-hover:underline">
               {row.teamKey} · {row.teamName}
             </span>
             <span className="text-xs text-muted">
               {row.ownerName} · {row.conference} {row.division}
             </span>
           </div>
-        </div>
+        </Link>
       </TD>
       <TD align="right" className="tabular-nums">
         <span className="inline-flex items-center gap-1.5">
@@ -256,6 +268,9 @@ function SeedRow({
           {row.wins}-{row.losses}
           {row.ties ? `-${row.ties}` : ""}
         </span>
+      </TD>
+      <TD align="right" className="tabular-nums text-muted">
+        {formatPoints(row.pointsFor)}
       </TD>
       <TD align="center">
         <SeedTag row={row} />
@@ -267,9 +282,11 @@ function SeedRow({
 function ConferenceSeeds({
   conference,
   seeds,
+  seasonId,
 }: {
   conference: Conference;
   seeds: PlayoffSeedRow[];
+  seasonId: number;
 }) {
   const field = seeds.filter((s) => s.kind !== "out_of_field");
   const bubble = seeds.filter((s) => s.kind === "out_of_field");
@@ -290,6 +307,7 @@ function ConferenceSeeds({
             </TH>
             <TH>Team &amp; Owner</TH>
             <TH align="right">Record</TH>
+            <TH align="right">PF</TH>
             <TH align="center">Status</TH>
           </TR>
         </THead>
@@ -300,6 +318,7 @@ function ConferenceSeeds({
               row={row}
               letters={letterByOwner.get(row.ownerSeasonId)}
               variant="field"
+              seasonId={seasonId}
             />
           ))}
         </TBody>
@@ -319,6 +338,7 @@ function ConferenceSeeds({
                   row={row}
                   letters={letterByOwner.get(row.ownerSeasonId)}
                   variant="bubble"
+                  seasonId={seasonId}
                 />
               ))}
             </TBody>
@@ -428,7 +448,12 @@ export default async function PlayoffsPage({
         ) : (
           <div className="grid gap-8 lg:grid-cols-2">
             {CONFERENCES.map((conf) => (
-              <ConferenceSeeds key={conf} conference={conf} seeds={picture.byConference[conf]} />
+              <ConferenceSeeds
+                key={conf}
+                conference={conf}
+                seeds={picture.byConference[conf]}
+                seasonId={selectedId!}
+              />
             ))}
           </div>
         )}
