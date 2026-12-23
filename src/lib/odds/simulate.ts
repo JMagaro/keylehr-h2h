@@ -42,6 +42,7 @@ import {
 import { getSeasonStandingsData } from '@/lib/standings/query';
 import { db, seasons } from '@/db';
 import { Lcg } from './random';
+import type { ScoringModel } from './probability';
 import { eq } from 'drizzle-orm';
 
 /** Number of Monte-Carlo simulations per week. ~4k balances stability/speed. */
@@ -71,18 +72,14 @@ export interface OddsOptions {
 /* Scoring models                                                              */
 /* -------------------------------------------------------------------------- */
 
-interface ScoringModel {
-  mean: number;
-  stdev: number;
-}
-
 /**
  * Build each owner's scoring model (mean + stdev of weekly points) from the
  * results PLAYED through `throughWeek`. Byes/unscored weeks are skipped. Owners
  * with sparse samples are shrunk toward the league-wide prior so early weeks
- * don't yield wild variance.
+ * don't yield wild variance. Exported for reuse by the Playoff Machine's
+ * per-matchup win probabilities (`probability.ts`'s `winProbability`).
  */
-function buildModels(
+export function buildModels(
   entries: OwnerEntry[],
   playedResults: MatchupResult[],
 ): Map<number, ScoringModel> {

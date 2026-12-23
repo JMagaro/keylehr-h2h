@@ -33,7 +33,8 @@ import {
 } from "@/lib/standings/query";
 import { getPlayoffBracket } from "@/lib/playoffs/service";
 import { getOddsTrend } from "@/lib/odds/query";
-import type { Conference, TieH2hRecord, TiebreakerReason } from "@/lib/standings";
+import type { Conference } from "@/lib/standings";
+import { buildTieGroups, TIEBREAKER_REASON_LABEL } from "@/lib/standings/tie-groups";
 import { eq } from "drizzle-orm";
 import { db, seasons as seasonsTable } from "@/db";
 import { getSeasonRules } from "@/lib/rules/schema";
@@ -71,139 +72,6 @@ function SeedTag({ row }: { row: PlayoffSeedRow }) {
   if (row.kind === "division_winner") return <Badge variant="div">Div</Badge>;
   if (row.kind === "wild_card") return <Badge variant="wc">WC</Badge>;
   return null;
-}
-
-const REASON_LABEL: Record<Exclude<TiebreakerReason, "none">, string> = {
-  h2h: "Head-to-head record",
-  pf: "Points For",
-  pa: "Points Against",
-};
-
-interface TieGroup {
-  letter: string;
-  legend: string;
-}
-
-function teamLabel(r: PlayoffSeedRow): string {
-  return r.teamKey;
-}
-
-/**
- * The legend text for one tied group. For a straightforward 2-owner tie — the common case,
- * and the only one precise enough to state plainly — names the actual matchup or numbers:
- * the head-to-head record, or both owners' real Points For/Against. A larger group falls back
- * to the bare rule name(s) that applied anywhere in its recursive resolution (`fallbackReasons`
- * — see `rankCohortWithReasons` in tiebreakers.ts for why a 3+ group can involve more than one
- * rule), since no single sentence states a multi-step resolution precisely.
- */
-function describeTie(
-  group: PlayoffSeedRow[],
-  winner: PlayoffSeedRow,
-  reason: TiebreakerReason,
-  h2h: TieH2hRecord | null,
-  fallbackReasons: TiebreakerReason[],
-): string {
-  const other = group.length === 2 ? group.find((r) => r.ownerSeasonId !== winner.ownerSeasonId) : undefined;
-
-  if (other && reason === "h2h" && h2h) {
-    const record = `${h2h.wins}-${h2h.losses}${h2h.ties ? `-${h2h.ties}` : ""}`;
-    return `${REASON_LABEL.h2h}: ${teamLabel(winner)} ${record} over ${teamLabel(other)}`;
-  }
-  if (other && reason === "pf") {
-    return `${REASON_LABEL.pf}: ${teamLabel(winner)} ${formatPoints(winner.pointsFor)} vs ${teamLabel(other)} ${formatPoints(other.pointsFor)}`;
-  }
-  if (other && reason === "pa") {
-    return `${REASON_LABEL.pa}: ${teamLabel(winner)} ${formatPoints(winner.pointsAgainst)} vs ${teamLabel(other)} ${formatPoints(other.pointsAgainst)}`;
-  }
-
-  // 3+ group (or a 2-group that fell through above, e.g. an unresolved tie): no single
-  // pairwise comparison states a multi-step resolution precisely, so name the rule(s)
-  // invoked anywhere in the chain AND spell out where each owner actually landed —
-  // the names alone, in the order already decided, are the one thing always true.
-  const order: Exclude<TiebreakerReason, "none">[] = ["h2h", "pf", "pa"];
-  const present = order.filter((r) => fallbackReasons.includes(r));
-  const ruleText = present.length ? present.map((r) => REASON_LABEL[r]).join(", then ") : "Seeding tiebreaker";
-  const resolvedOrder = group.map((r) => teamLabel(r)).join(" over ");
-  return present.length ? `${ruleText}: ${resolvedOrder}` : `${ruleText} — ${resolvedOrder}`;
-}
-
-/**
- * Letters tied owners (A, B, C…) and, for each group, explains the actual matchup or numbers
- * that decided it. A row can carry more than one letter (see below), so the result maps each
- * owner to a LIST.
- *
- * Three separate things get explained, lettered in the order they are actually decided —
- * conflating any two would letter owners together who were never actually compared:
- *
- *  1. WITHIN one division, who wins it at all — lettered FIRST, because this is logically
- *     upstream of everything else (you cannot rank the division winners against each other,
- *     or seed the wild-card pool, until you know who each division's winner even is). Found
- *     by (division, win%) since the two owners end up far apart once seeded: e.g. two 4-0
- *     owners in the same division, one seeded 1st, the other not guaranteed a spot at all.
- *  2. The four division winners, ranked against EACH OTHER for seeds 1-4.
- *  3. Everyone else (wild cards + out-of-field), ranked against each other for seeds 5+.
- *
- * (2) and (3) only compare within their own competition — a division winner and a wild card
- * are never tiebroken against each other just because they share a record, since the division
- * winner outseeds every wild card by rule regardless of record. A tie spanning the seed
- * cutline WITHIN one competition (e.g. the last wild card vs. the first team out) still gets
- * one letter across both — that's a real tie, and usually the single most-asked-about one on
- * the page alongside the division case. A group entirely outside the playoff field (nobody in
- * it made it) gets no letter at all — there's no "why them and not you" story when neither did.
- */
-function buildTieGroups(rows: PlayoffSeedRow[]): {
-  letterByOwner: Map<number, string[]>;
-  groups: TieGroup[];
-} {
-  const letterByOwner = new Map<number, string[]>();
-  const groups: TieGroup[] = [];
-
-  function addLetter(ownerSeasonId: number, letter: string) {
-    const existing = letterByOwner.get(ownerSeasonId);
-    if (existing) existing.push(letter);
-    else letterByOwner.set(ownerSeasonId, [letter]);
-  }
-
-  // (1): division-title ties, decided before anything else. `divisionTieReason` is only ever
-  // set on the winner, which is exactly the signal that this division's title was contested.
-  const winnersWithDivisionTie = rows.filter(
-    (r) => r.kind === "division_winner" && r.divisionTieReason !== "none",
-  );
-  for (const winner of winnersWithDivisionTie) {
-    const group = rows.filter((r) => r.division === winner.division && r.winPct === winner.winPct);
-    const letter = String.fromCharCode(65 + groups.length);
-    const legend = `Won the division — ${describeTie(group, winner, winner.divisionTieReason, winner.divisionTieH2h, [winner.divisionTieReason])}`;
-    groups.push({ letter, legend });
-    for (const row of group) addLetter(row.ownerSeasonId, letter);
-  }
-
-  // (2) and (3): consecutive runs within each competition's own seed order.
-  function scanPool(segment: PlayoffSeedRow[]) {
-    let i = 0;
-    while (i < segment.length) {
-      let j = i + 1;
-      while (j < segment.length && segment[j].winPct === segment[i].winPct) j++;
-      const group = segment.slice(i, j);
-      if (group.length > 1 && group.some((r) => r.kind !== "out_of_field")) {
-        const letter = String.fromCharCode(65 + groups.length);
-        const winner = group[0]; // segment is already best-first
-        const legend = describeTie(
-          group,
-          winner,
-          winner.tieReason,
-          winner.tieH2h,
-          group.map((r) => r.tieReason),
-        );
-        groups.push({ letter, legend });
-        for (const row of group) addLetter(row.ownerSeasonId, letter);
-      }
-      i = j;
-    }
-  }
-  scanPool(rows.filter((r) => r.kind === "division_winner"));
-  scanPool(rows.filter((r) => r.kind !== "division_winner"));
-
-  return { letterByOwner, groups };
 }
 
 function TieLetters({ letters }: { letters?: string[] }) {
@@ -290,7 +158,7 @@ function ConferenceSeeds({
 }) {
   const field = seeds.filter((s) => s.kind !== "out_of_field");
   const bubble = seeds.filter((s) => s.kind === "out_of_field");
-  const { letterByOwner, groups } = buildTieGroups(seeds);
+  const { letterByOwner, groups } = buildTieGroups(seeds, (r) => r.teamKey);
 
   return (
     <section aria-label={`${conference} playoff seeding`} className="flex min-w-0 flex-col gap-4">
@@ -413,7 +281,7 @@ export default async function PlayoffsPage({
   const seasonRules = getSeasonRules(seasonRow?.rules);
   const playoffRules = seasonRules.playoffs;
   const byeCount = playoffRules.topSeedByes;
-  const tiebreakerOrder = seasonRules.tiebreakers.map((r) => REASON_LABEL[r]).join(", then ");
+  const tiebreakerOrder = seasonRules.tiebreakers.map((r) => TIEBREAKER_REASON_LABEL[r]).join(", then ");
   const pictureDescription =
     `${playoffRules.teamsPerConference} seeds per conference — ${playoffRules.divisionWinnersPerConference} division ` +
     `winners and ${playoffRules.wildCardsPerConference} wild cards. ` +

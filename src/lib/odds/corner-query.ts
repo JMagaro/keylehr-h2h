@@ -4,8 +4,17 @@ import {
   getSeasonStandingsData,
   getSeasonOptions,
 } from '@/lib/standings/query';
-import type { MatchupResult, OwnerEntry, PlayoffConfig, TiebreakerKey } from '@/lib/standings';
+import {
+  computeStandings,
+  type MatchupResult,
+  type OwnerEntry,
+  type PlayoffConfig,
+  type StandingRow,
+  type TiebreakerKey,
+} from '@/lib/standings';
 import { cornerForecast } from './corner';
+import { buildModels } from './simulate';
+import { winProbability } from './probability';
 
 // Key the simulation by the actual inputs so late score corrections refresh both charts.
 const cachedForecast = unstable_cache(cornerForecastAsync, ['corner-v3'], {
@@ -63,6 +72,14 @@ export interface MachineData {
   playedResults: MatchupResult[];
   /** Unplayed regular-season games, sorted by week — what the picker lets you decide. */
   remainingGames: MachineGame[];
+  /** Every owner's ACTUAL record/PF/PA through today — unaffected by picks, since a
+   *  hypothetical pick never invents points (see `winProbability` note below). Used for
+   *  the "Current" record column and the win%/PF autofill strategies. */
+  currentStandings: StandingRow[];
+  /** Each remaining game's home-side win probability (0..1), from each owner's scoring
+   *  model through today — independent of picks, so computed once here rather than
+   *  recomputed client-side on every click. Keyed `${week}:${home}:${away}`. */
+  gameProbabilities: Record<string, number>;
   playoffConfig: PlayoffConfig;
   tiebreakers?: readonly TiebreakerKey[];
   /** `rankingOptions.byePointsFor` flattened — a Map isn't a safe prop shape to pass as-is. */
@@ -106,10 +123,26 @@ export async function loadMachineData(): Promise<MachineData | null> {
 
   const weeksPlayed = new Set(playedResults.map((r) => r.week)).size;
 
+  const currentStandings = computeStandings(entries, playedResults, rankingOptions.byePointsFor);
+
+  const models = buildModels(entries, playedResults);
+  const gameProbabilities: MachineData['gameProbabilities'] = {};
+  for (const g of remainingGames) {
+    const home = models.get(g.homeOwnerSeasonId);
+    const away = models.get(g.awayOwnerSeasonId);
+    if (!home || !away) continue;
+    gameProbabilities[`${g.week}:${g.homeOwnerSeasonId}:${g.awayOwnerSeasonId}`] = winProbability(
+      home,
+      away,
+    );
+  }
+
   return {
     entries,
     playedResults,
     remainingGames,
+    currentStandings,
+    gameProbabilities,
     playoffConfig,
     tiebreakers: rankingOptions.tiebreakers,
     byePointsFor: rankingOptions.byePointsFor ? [...rankingOptions.byePointsFor.entries()] : [],
