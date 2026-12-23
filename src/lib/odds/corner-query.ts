@@ -4,6 +4,7 @@ import {
   getSeasonStandingsData,
   getSeasonOptions,
 } from '@/lib/standings/query';
+import type { MatchupResult, OwnerEntry, PlayoffConfig, TiebreakerKey } from '@/lib/standings';
 import { cornerForecast } from './corner';
 
 // Key the simulation by the actual inputs so late score corrections refresh both charts.
@@ -48,4 +49,72 @@ export async function loadCorner() {
       final: forecast.week === regularSeasonWeeks,
     }
   );
+}
+
+export interface MachineGame {
+  week: number;
+  homeOwnerSeasonId: number;
+  awayOwnerSeasonId: number;
+}
+
+export interface MachineData {
+  entries: OwnerEntry[];
+  /** Final, regular-season, non-exhibition results only — the real-world baseline. */
+  playedResults: MatchupResult[];
+  /** Unplayed regular-season games, sorted by week — what the picker lets you decide. */
+  remainingGames: MachineGame[];
+  playoffConfig: PlayoffConfig;
+  tiebreakers?: readonly TiebreakerKey[];
+  /** `rankingOptions.byePointsFor` flattened — a Map isn't a safe prop shape to pass as-is. */
+  byePointsFor: [number, number][];
+  logos: Record<number, { logoEspn: string | null; primaryColor: string | null }>;
+  season: string | undefined;
+  /** False until at least one regular-season week has a final result — mirrors the
+   *  Playoff Picture's own gate, since an all-0-0 field has no meaningful seeding yet. */
+  hasData: boolean;
+}
+
+/** Live (uncached) data for the interactive what-if machine — always the real current state. */
+export async function loadMachineData(): Promise<MachineData | null> {
+  const id = await getDefaultStandingsSeasonId();
+  if (id === null) return null;
+  const [data, seasons] = await Promise.all([
+    getSeasonStandingsData(id),
+    getSeasonOptions(),
+  ]);
+  const { entries, results, regularSeasonWeeks, rankingOptions, playoffConfig, brandingById } =
+    data;
+
+  const regularSeason = results.filter(
+    (g) => !g.isExhibition && !g.isPlayoff && g.week >= 1 && g.week <= regularSeasonWeeks,
+  );
+  const playedResults = regularSeason.filter((g) => g.isFinal);
+  const remainingGames = regularSeason
+    .filter((g) => !g.isFinal)
+    .map((g) => ({
+      week: g.week,
+      homeOwnerSeasonId: g.homeOwnerSeasonId,
+      awayOwnerSeasonId: g.awayOwnerSeasonId,
+    }))
+    .sort((a, b) => a.week - b.week || a.homeOwnerSeasonId - b.homeOwnerSeasonId);
+
+  const logos: MachineData['logos'] = {};
+  for (const e of entries) {
+    const b = brandingById.get(e.ownerSeasonId);
+    logos[e.ownerSeasonId] = { logoEspn: b?.logoEspn ?? null, primaryColor: b?.primaryColor ?? null };
+  }
+
+  const weeksPlayed = new Set(playedResults.map((r) => r.week)).size;
+
+  return {
+    entries,
+    playedResults,
+    remainingGames,
+    playoffConfig,
+    tiebreakers: rankingOptions.tiebreakers,
+    byePointsFor: rankingOptions.byePointsFor ? [...rankingOptions.byePointsFor.entries()] : [],
+    logos,
+    season: seasons.find((s) => s.id === id)?.name,
+    hasData: entries.length > 0 && weeksPlayed > 0,
+  };
 }
